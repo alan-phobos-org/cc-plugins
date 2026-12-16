@@ -42,6 +42,7 @@ Install it at the prompt of a terminal session:
 - **Tabs** for problems (● open, ✓ fixed), URLs, hosts, files, commands and agents. The choice is kept for later sessions.
   Agents lists those running, then any that failed, then the latest eight done; "more" shows the rest. ⧉ beside a URL copies all of it.
   Click a file to open it: pictures and PDFs in their viewer, anything else in the default text editor.
+  With [md-lens](../md-lens), markdown opens in its pane, which takes this one's place.
 
 | Line | Worth knowing |
 | --- | --- |

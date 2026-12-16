@@ -1,0 +1,10 @@
+{
+  "name": "md-lens",
+  "version": "0.1.0",
+  "description": "Ctrl+L toggles a side pane that finds markdown files and draws them.",
+  "author": {
+    "name": "alan-phobos-org"
+  },
+  "types": "./types/index.d.ts",
+  "license": "MIT"
+}

@@ -1,6 +1,6 @@
 {
   "name": "session-lens",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Ctrl+P toggles a side pane summarising the session: problems, time, context, limits, agents, files and more.",
   "author": {
     "name": "alan-phobos-org"

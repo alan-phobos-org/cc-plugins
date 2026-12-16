@@ -8,6 +8,10 @@
     {
       "name": "session-lens",
       "source": "./session-lens"
+    },
+    {
+      "name": "md-lens",
+      "source": "./md-lens"
     }
   ]
 }

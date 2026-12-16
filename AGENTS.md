@@ -12,4 +12,7 @@ Learned the hard way:
 - Session logs repeat a reply's usage on each of its rows, and end an absence with `isMeta` rows.
 - Where a terminal does not announce hyperlinks, a `Link` draws its whole address after the label: hold it to one row.
 - A subagent's log ends on a `SubagentHandback` result, not on a reply.
+- The engine's markdown tables do not fit a pane: draw them. Set no `paddingRight` without taking it off what is drawn.
+- A pane is its own plugin's to close, so two that take turns each close on the other's `ui.open`.
+- Hooks on `ui.key`, `ui.press` and the like hear another plugin's only with `plugin` in the matcher.
 - Never commit `.claude-plugin/types/`, real session logs, or real hosts and paths in tests.

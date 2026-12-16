@@ -6,6 +6,8 @@ import { digest, openFile, readView, refresh, setScope } from './feed'
 import { bar, duration, facts, paceOf, plural, shares, shortUrl, splitPath, splitTool, times, tokens } from './format'
 
 const PANE = 'session-lens'
+/** The markdown pane, which gives way to this one and the reverse. */
+const OTHER = 'md-lens'
 const POLL_MS = 3000
 /** The glance line that is open, or none. */
 const expanded = atom({ plugin: 'session-lens', key: 'expanded' } as const, '')
@@ -64,7 +66,7 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('ui.key', { key: 'p', ctrl: true }, async $ => {
+  on('ui.key', { key: 'p', ctrl: true, plugin: '*' }, async $ => {
     await toggle($)
     return {}
   })
@@ -72,6 +74,11 @@ export const register: Register = on => {
   on('command.run', { command: 'lens' }, async $ => {
     await toggle($)
     return {}
+  })
+
+  on('ui.open', { id: OTHER }, async ($, e, next) => {
+    if ((await $.ui.panes()).some(pane => pane.id === PANE)) await $.ui.close({ id: PANE })
+    return next(e)
   })
 
   on('ui.close', { id: PANE }, async ($, e, next) => {
