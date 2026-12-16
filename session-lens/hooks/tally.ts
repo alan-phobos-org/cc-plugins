@@ -25,7 +25,7 @@ export type Row = {
   toolUseResult?: unknown
   isCompactSummary?: boolean
   origin?: { kind?: string }
-  message?: { id?: string; usage?: { output_tokens?: number }; content?: string | Block[] }
+  message?: { id?: string; model?: string; usage?: { output_tokens?: number; output_tokens_details?: { thinking_tokens?: number } }; content?: string | Block[] }
 }
 
 type Call = { brief: string; name: string; main: string; what: string; subject: string; at: number; test?: string }
@@ -41,22 +41,27 @@ export type Tally = {
   skills: Map<string, number>
   slow: SlowCall[]
   time: Time
+  began: number | undefined
   /** When the conversation last moved, and whether that ended Claude's turn. */
   last: { at: number; isIdle: boolean } | undefined
   hogs: Map<string, number>
   running: Map<string, Task>
   risks: (Risk & { id: string })[]
   tests: TestRun | null
+  testedAt: number
   commits: number
   turns: Turn[]
+  /** Work in all, whether or not a prompt of the person's set it off. */
+  worked: { ms: number; tokens: number }
   /** The reply being counted: its rows repeat one usage. */
-  reply: { id: string; tokens: number }
+  reply: { id: string; tokens: number; thinking: number }
   urls: Map<string, number>
   streaks: Map<string, number>
   hosts: Map<string, number>
   commands: Map<string, number>
   files: Map<string, FileCount>
   failures: string[]
+  said: string
   /** Condensed lines Haiku has not read yet. */
   unread: string[]
 }
@@ -71,21 +76,25 @@ export const newTally = (): Tally => ({
   errors: new Map(),
   skills: new Map(),
   slow: [],
-  time: { claude: 0, tools: 0, you: 0 },
+  time: { thinking: 0, tools: 0 },
+  began: undefined,
   last: undefined,
   hogs: new Map(),
   running: new Map(),
   risks: [],
   tests: null,
+  testedAt: 0,
   commits: 0,
   turns: [],
-  reply: { id: '', tokens: 0 },
+  worked: { ms: 0, tokens: 0 },
+  reply: { id: '', tokens: 0, thinking: 0 },
   urls: new Map(),
   streaks: new Map(),
   hosts: new Map(),
   commands: new Map(),
   files: new Map(),
   failures: [],
+  said: '',
   unread: [],
 })
 
@@ -109,7 +118,8 @@ const kindOf = (text: string) =>
 /** Their time is a person's or another agent's, not the tool's. */
 const UNTIMED = new Set(['AskUserQuestion', 'ExitPlanMode', 'Agent', 'Task'])
 
-const AWAY_MS = 5 * 60_000
+/** Characters to a token, roughly. */
+const CHARS = 4
 const IMAGE_CHARS = 6000
 
 const squash = (text: string, max: number) => {
@@ -136,7 +146,7 @@ const textOf = (content: unknown): string =>
       : ''
 
 const weigh = (tally: Tally, subject: string, chars: number) =>
-  tally.hogs.set(subject, (tally.hogs.get(subject) ?? 0) + chars / 4)
+  tally.hogs.set(subject, (tally.hogs.get(subject) ?? 0) + chars / CHARS)
 
 const sizeOf = (content: unknown) =>
   textOf(content).length +
@@ -169,6 +179,8 @@ const addEdit = (tally: Tally, paths: string[]) => {
 }
 
 const addWork = (tally: Tally, work: Partial<Turn>) => {
+  tally.worked.ms += work.ms ?? 0
+  tally.worked.tokens += work.tokens ?? 0
   const turn = tally.turns.at(-1)
   if (turn === undefined) return
   turn.ms += work.ms ?? 0
@@ -187,12 +199,17 @@ const addPrompt = (tally: Tally, row: Row, blocks: Block[]) => {
   tally.streaks.clear()
 }
 
+/** Models whose earlier thinking is dropped from the context; later ones keep it. */
+const FORGETS = /claude-3|haiku-4|sonnet-4-(20|[05]\b)|opus-4-(20|[01]\b)/
+
 const addTokens = (tally: Tally, row: Row) => {
-  const { id, usage } = row.message ?? {}
+  const { id, usage, model = '' } = row.message ?? {}
   if (id === undefined || usage?.output_tokens === undefined) return
-  const counted = id === tally.reply.id ? tally.reply.tokens : 0
-  addWork(tally, { tokens: usage.output_tokens - counted })
-  tally.reply = { id, tokens: usage.output_tokens }
+  const counted = id === tally.reply.id ? tally.reply : { tokens: 0, thinking: 0 }
+  const thinking = usage.output_tokens_details?.thinking_tokens ?? 0
+  addWork(tally, { tokens: usage.output_tokens - counted.tokens })
+  if (thinking > counted.thinking && !FORGETS.test(model)) weigh(tally, 'thinking', (thinking - counted.thinking) * CHARS)
+  tally.reply = { id, tokens: usage.output_tokens, thinking }
 }
 
 const addCall = (tally: Tally, block: Block, cwd: string, at: number, isMain: boolean) => {
@@ -214,11 +231,16 @@ const addCall = (tally: Tally, block: Block, cwd: string, at: number, isMain: bo
   tally.unread.push(brief)
   if (isMain) addWork(tally, { calls: 1 })
 
+  // A subagent's last word, when it reports by tool.
+  if (name === 'SubagentHandback' && typeof input.message === 'string') tally.said = squash(input.message.replace(/\*\*|^#+ /gm, ''), 400)
   if (name === 'TaskStop') tally.running.delete(String(input.task_id ?? input.shell_id))
   if (use !== undefined) {
     tally.risks.push(...use.risks.map(risk => ({ ...risk, id })))
     tally.commits += use.commits
-    if (use.test !== undefined) tally.tests = { what: use.test, isFailed: false, editsSince: 0 }
+    if (use.test !== undefined && !(at < tally.testedAt)) { // logs are read one after another, not in order of time
+      tally.tests = { what: use.test, isFailed: false, editsSince: 0 }
+      tally.testedAt = at || 0
+    }
     addEdit(tally, use.writes)
     addUrls(tally, new Set(use.urls), 1)
     bump(tally.commands, use.commands)
@@ -266,25 +288,27 @@ const addTiming = (tally: Tally, block: Block, at: number) => {
 /** Rows of the person's that Claude does not answer: local commands, and Esc. */
 const UNANSWERED = /^\s*(<(local-command|command-name|command-message|bash-)|\[Request interrupted)/
 
-/** Gives the time since the last row to whoever this row shows was busy. */
+/** Gives the time since the last row to the model or its tools, whichever this row shows was busy. */
 const addTime = (tally: Tally, row: Row, blocks: Block[], at: number) => {
   const { last } = tally
   if (Number.isNaN(at) || (last !== undefined && at < last.at)) return
+  tally.began ??= at
   const result = blocks.find(block => block.type === 'tool_result')
-  const isIdle = row.type === 'assistant' ? !blocks.some(block => block.type === 'tool_use') : UNANSWERED.test(textOf(blocks))
+  const waited = tally.calls.get(result?.tool_use_id ?? '')?.name ?? ''
+  const isIdle = waited === 'SubagentHandback' || (row.type === 'assistant' ? !blocks.some(block => block.type === 'tool_use') : UNANSWERED.test(textOf(blocks)))
   tally.last = { at, isIdle }
   if (last === undefined) return
-  const asked = /^(AskUserQuestion|ExitPlanMode)$/.test(tally.calls.get(result?.tool_use_id ?? '')?.name ?? '')
-  const who = row.type === 'assistant' ? 'claude' : result !== undefined ? (asked ? 'you' : 'tools') : last.isIdle ? 'you' : 'claude'
+  if (/^(AskUserQuestion|ExitPlanMode)$/.test(waited)) return
+  if (row.type !== 'assistant' && result === undefined && last.isIdle) return
   const ms = at - last.at
-  if (who !== 'you' || ms < AWAY_MS) tally.time[who] += ms
-  if (who !== 'you') addWork(tally, { ms })
+  addWork(tally, { ms })
+  // An agent's work is counted in its own log.
+  if (!UNTIMED.has(waited)) tally.time[result === undefined ? 'thinking' : 'tools'] += ms
 }
 
-/** Background commands and agents: begun by a call's result, ended by a notification. */
+/** Background commands: begun by a call's result, ended by a notification. */
 const addTasks = (tally: Tally, row: Row, blocks: Block[], at: number) => {
-  const { backgroundTaskId, isAsync, agentId } = (row.toolUseResult ?? {}) as Record<string, unknown>
-  const id = backgroundTaskId ?? (isAsync === true ? agentId : undefined)
+  const { backgroundTaskId: id } = (row.toolUseResult ?? {}) as Record<string, unknown>
   const call = tally.calls.get(blocks.find(block => block.type === 'tool_result')?.tool_use_id ?? '')
   if (typeof id === 'string' && call !== undefined) tally.running.set(id, { name: call.main, what: call.what, at })
 }
@@ -305,7 +329,7 @@ const addLines = (tally: Tally, result: unknown) => {
   }
 }
 
-/** Adds one row; `isMain` is false for a subagent's log, whose time and context are its own. */
+/** Adds one row; `isMain` is false for a subagent's row in the count of everything, where time, turns and context are the main agent's. */
 export const addRow = (tally: Tally, row: Row, isMain = true) => {
   if (row.type === 'user' || row.type === 'queue-operation' || row.type === 'attachment') endTasks(tally, row)
   if (isMain && row.subtype === 'compact_boundary') tally.hogs.clear()
@@ -333,7 +357,9 @@ export const addRow = (tally: Tally, row: Row, isMain = true) => {
       if (block.is_error) addFailure(tally, block)
       else if (call !== undefined) tally.streaks.delete(call.subject)
     } else if (block.type === 'text') {
+      if (isMain) weigh(tally, row.type === 'user' ? 'prompts' : 'replies', block.text?.length ?? 0)
       const text = squash(block.text ?? '', 400)
+      if (text !== '' && isMain && row.type === 'assistant') tally.said = text
       if (text !== '') tally.unread.push(`${row.type === 'user' ? 'USER' : 'CLAUDE'}: ${text}`)
     }
   }
@@ -349,6 +375,13 @@ const latestUrls = (tally: Tally) => {
   const found = all.filter(one => one.uses === 0)
   return { urls: [...used.slice(0, 15), ...found.slice(0, 10)], urlsUsed: used.length, urlsFound: found.length }
 }
+
+/** A subagent's own figures, for its row. */
+export const workOf = (tally: Tally) => ({
+  calls: tally.calls.size,
+  failed: tally.failed,
+  ...tally.worked,
+})
 
 /** A prompt that set nothing off (/clear, /model) is no turn. */
 const realTurns = (tally: Tally) => tally.turns.filter(turn => turn.calls + turn.tokens > 0)
@@ -378,4 +411,5 @@ export const statsOf = (tally: Tally): Stats => ({
   commands: top(tally.commands, 15),
   files: [...tally.files.values()].sort((a, b) => b.reads + b.writes - a.reads - a.writes).slice(0, 15),
   failures: tally.failures,
+  said: tally.said,
 })

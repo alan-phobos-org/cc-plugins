@@ -1,7 +1,10 @@
 {
   "name": "session-lens",
-  "version": "0.6.0",
-  "description": "Ctrl+P toggles a side pane summarising the session: hosts, commands, files and problems.",
-  "author": { "name": "alan-phobos-org" },
-  "types": "./types/index.d.ts"
+  "version": "0.7.0",
+  "description": "Ctrl+P toggles a side pane summarising the session: problems, time, context, limits, agents, files and more.",
+  "author": {
+    "name": "alan-phobos-org"
+  },
+  "types": "./types/index.d.ts",
+  "license": "MIT"
 }

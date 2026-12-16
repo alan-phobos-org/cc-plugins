@@ -101,12 +101,12 @@ export const segments = (script: string): Segment[] => {
     writes = []
   }
 
-  const text = withoutHeredocs(script).replace(/\\\n/g, ' ')
+  const text = withoutHeredocs(script).replace(/\\\n/g, '')
   for (let i = 0; i < text.length; i++) {
     const c = text[i]!
     if (quote !== '') {
       if (c === quote) quote = ''
-      else if (c === '\\' && quote === '"') word += text[++i] ?? ''
+      else if (c === '\\' && quote === '"' && /[$`"\\]/.test(text[i + 1] ?? '')) word += text[++i]
       else word += c
     } else if (c === "'" || c === '"') {
       quote = c
@@ -164,7 +164,7 @@ const MENTIONS = new Set('rg grep sed awk jq'.split(' '))
 
 /** The web addresses in a text, without credentials, fragments or unfilled templates. */
 export const urlsIn = (text: string): string[] =>
-  [...text.matchAll(/\bhttps?:\/\/[^\s"'`<>|\\()]+/gi)]
+  [...text.replace(/\\[nrt]/g, ' ').matchAll(/\bhttps?:\/\/[^\s"'`<>|\\()]+/gi)]
     .map(([url]) => url.replace(/\/\/[^/?#@]*@/, '//').replace(/#.*$/, '').replace(/[.,;:\]}]+$/, ''))
     .filter(url => !/[${}*]/.test(url) && /^https?:\/\/[\w[]/i.test(url))
 

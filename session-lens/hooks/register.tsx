@@ -1,16 +1,31 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Tab } from '../types'
-import { digest, readView, refresh } from './feed'
+import type { Agent, Tab } from '../types'
+import { digest, readView, refresh, setScope } from './feed'
 import { bar, duration, facts, paceOf, plural, shares, shortUrl, splitPath, splitTool, times, tokens } from './format'
 
 const PANE = 'session-lens'
 const POLL_MS = 3000
 /** The glance line that is open, or none. */
 const expanded = atom({ plugin: 'session-lens', key: 'expanded' } as const, '')
-const TABS: readonly Tab[] = ['URLs', 'Files', 'Commands', 'Hosts', 'Problems']
-const tab = atom({ plugin: 'session-lens', key: 'tab' } as const, 'URLs')
+const TABS: readonly Tab[] = ['Problems', 'URLs', 'Hosts', 'Files', 'Commands', 'Agents']
+const tab = atom({ plugin: 'session-lens', key: 'tab' } as const, 'Problems')
+/** Whether the Agents tab lists every finished agent, or the latest. */
+const every = atom({ plugin: 'session-lens', key: 'every' } as const, false)
+const FINISHED = 8
+
+/** Running agents as they began, then failures, then the rest, latest first. */
+const inOrder = (agents: Agent[]) => {
+  const rank = { running: 0, failed: 1, done: 2 }
+  return [...agents].sort((a, b) =>
+    rank[a.status] - rank[b.status] || (a.status === 'running' ? a.began - b.began : b.at - a.at))
+}
+const STATUS = {
+  running: { mark: '●', color: 'success' },
+  failed: { mark: '✗', color: 'error' },
+  done: { mark: '✓', color: undefined },
+} as const
 
 let timer: { cancel: () => void } | undefined
 
@@ -72,9 +87,10 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Link, Text } = $.ui.resolve(e)
-    const { stats, figures, digest: told, phase } = await readView($)
+    const { scope, agents, stats, figures, digest: told, phase, model } = await readView($)
     const shown = await read($, expanded)
     const current = await read($, tab)
+    const isFull = await read($, every)
     if (stats === null || figures === null) return <Text dimColor>Reading the session log…</Text>
 
     const root = await $.session.root()
@@ -100,10 +116,10 @@ export const register: Register = on => {
       )
     }
     /** A name that gives way, then columns that line up down the pane. */
-    const row = (name: string, note: string | undefined, cells: JSX.Element[]) => (
+    const row = (name: string, note: string | undefined, cells: JSX.Element[], mark?: string, color?: string) => (
       <Box gap={1}>
         <Box flexGrow={1} flexShrink={1} minWidth={0}>
-          <Text wrap="truncate">{name}{note ? <Text dimColor>  {note}</Text> : ''}</Text>
+          <Text wrap="truncate">{mark ? <Text color={color} dimColor={color === undefined}>{mark} </Text> : ''}{name}{note ? <Text dimColor>  {note}</Text> : ''}</Text>
         </Box>
         {cells}
       </Box>
@@ -118,11 +134,21 @@ export const register: Register = on => {
         cell(show(one.count), 4),
       ]))
 
-    const { claude, tools, you } = stats.time
+    const agent = agents.find(one => one.id === scope)
+    const count = (status: Agent['status']) => agents.filter(one => one.status === status).length
+    const tallied = facts(
+      count('running') > 0 && `${count('running')} running`,
+      count('failed') > 0 && `${count('failed')} failed`,
+      count('done') > 0 && `${count('done')} done`,
+    )
+    const ordered = inOrder(agents)
+    const fixed = count('running') + count('failed')
+    const listed = isFull ? ordered : ordered.slice(0, fixed + FINISHED)
+
+    const { thinking, tools } = stats.time
     const spans = [
-      { name: 'claude', ms: claude, color: 'claude' },
+      { name: 'thinking', ms: thinking, color: 'claude' },
       { name: 'tools', ms: tools, color: 'suggestion' },
-      { name: 'you', ms: you, color: 'inactive' },
     ]
     const widths = shares(spans.map(span => span.ms), columns)
 
@@ -132,7 +158,7 @@ export const register: Register = on => {
     const isShort = limits.some(one => one.full !== undefined)
     const tightest = [...limits].sort((a, b) => b.percent - a.percent)[0]
     const highest = Math.round(tightest?.percent ?? 0)
-    const cacheNote = cache === undefined
+    const cacheNote = cache === undefined || agent !== undefined
       ? ''
       : cache.expiresAt > figures.at
         ? `cache ${duration(cache.expiresAt - figures.at)}`
@@ -142,9 +168,9 @@ export const register: Register = on => {
     const glances: { name: string; value: string; detail: string; color?: string; more?: JSX.Element[] }[] = [
       {
         name: 'context',
-        value: figures.percent === undefined ? '' : `${figures.percent}%`,
+        value: figures.percent === undefined || agent !== undefined ? '' : `${figures.percent}%`,
         detail: facts(cacheNote, ...stats.hogs.map(one => `${one.name} ${tokens(one.count)}`)),
-        color: (figures.percent ?? 0) >= 80 ? 'warning' : undefined,
+        color: agent === undefined && (figures.percent ?? 0) >= 80 ? 'warning' : undefined,
         more: ranked(stats.hogs, 'suggestion', tokens),
       },
       {
@@ -206,7 +232,10 @@ export const register: Register = on => {
           git.count > 0 ? `uncommitted on ${git.branch}` : `clean on ${git.branch}`,
           stats.commits > 0 && plural(stats.commits, 'commit'),
         ),
-        more: git?.dirty.map(line => <Text wrap="truncate-start" dimColor>{line}</Text>),
+        more: [
+          ...(git?.dirty ?? []).map(line => <Text wrap="truncate-start" dimColor>{line}</Text>),
+          ...(git?.commits ?? []).map(one => row(one.subject, undefined, [cell(age(one.at), 8)], one.hash)),
+        ],
       },
       {
         name: 'tools',
@@ -246,8 +275,11 @@ export const register: Register = on => {
       URLs: {
         aside: facts(stats.urlsUsed > 0 && `${stats.urlsUsed} opened`, stats.urlsFound > 0 && `${stats.urlsFound} from searches`),
         list: () => stats.urls.map(one => (
-          <Box gap={1} justifyContent="space-between">
-            <Link href={one.url} label={shortUrl(one.url, columns - 8)} />
+          <Box gap={1}>
+            <Box flexGrow={1} flexShrink={1} minWidth={0} height={1} overflow="hidden">
+              <Link href={one.url} label={shortUrl(one.url, columns - 10)} />
+            </Box>
+            <Button key={`copy-${one.url}`} plain onPress={press => $.ui.copy({ text: one.url, surface: press.surface })}><Text dimColor>⧉</Text></Button>
             {cell(one.uses === 0 ? 'search' : one.uses === 1 ? '' : `×${one.uses}`, 6)}
           </Box>
         )),
@@ -262,8 +294,8 @@ export const register: Register = on => {
       Commands: { aside: 'runs', list: () => ranked(stats.commands) },
       Hosts: { aside: 'calls', list: () => ranked(hosts.map(one => ({ ...one, note: notes.get(one.name) }))) },
       Problems: {
-        aside: told === null || told.problems.length === 0 ? '' : open > 0 ? `${open} open` : 'all fixed',
-        list: () => (told?.problems ?? []).map(one => (
+        aside: agent !== undefined ? 'its latest errors' : told === null || told.problems.length === 0 ? '' : open > 0 ? `${open} open` : 'all fixed',
+        list: () => agent !== undefined ? stats.failures.map(one => <Text>{one}</Text>) : (told?.problems ?? []).map(one => (
           <Box gap={1}>
             <Text color={one.status === 'fixed' ? 'success' : 'warning'}>{one.status === 'fixed' ? '✓' : '●'}</Text>
             <Box flexDirection="column" flexShrink={1}>
@@ -273,6 +305,22 @@ export const register: Register = on => {
           </Box>
         )),
       },
+      Agents: {
+        aside: tallied,
+        list: () => [
+          ...listed.map(one => (
+            <Button key={`agent-${one.id}`} plain onPress={() => setScope($, one.id === scope ? 'all' : one.id)}>
+              {row(one.what || one.type, undefined, [cell(duration(one.ms), 7), cell(tokens(one.tokens), 5)],
+                one.id === scope ? '▸' : STATUS[one.status].mark, STATUS[one.status].color)}
+            </Button>
+          )),
+          ...(listed.length < agents.length || isFull ? [
+            <Button key="every" plain onPress={() => update($, every, was => !was)}>
+              <Text dimColor>{isFull ? '  show fewer' : `  ${agents.length - listed.length} more`}</Text>
+            </Button>,
+          ] : []),
+        ],
+      },
     }
     const { aside } = tabs[current]
     const list = tabs[current].list()
@@ -280,24 +328,36 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap={1}>
         {section(
-          told?.title || 'Session',
-          phase === 'reading' ? 'Haiku is reading…' : phase === 'failed' ? 'Haiku unavailable' : '',
+          agent !== undefined ? agent.what || agent.type : told?.title || 'Session',
+          phase === 'reading' ? `${model} is reading…` : phase === 'failed' ? `${model} unavailable` : '',
           [
-            <Box height={3}><Text maxLines={3}>{told?.summary ?? ''}</Text></Box>,
+            <Box height={3}><Text maxLines={3}>{agent === undefined ? told?.summary ?? '' : stats.said || stats.turns[0]?.prompt}</Text></Box>,
             <Text dimColor wrap="truncate">
               {facts(
-                duration(figures.ms),
-                figures.usd !== undefined && `$${figures.usd.toFixed(2)}`,
+                agent !== undefined && `${agent.type} ${agent.status}`,
+                duration(agent?.ms ?? figures.ms),
+                agent !== undefined && `${tokens(agent.tokens)} tokens`,
+                agent === undefined && figures.usd !== undefined && `$${figures.usd.toFixed(2)}`,
                 plural(stats.calls, 'call'),
                 stats.denied > 0 && `${stats.denied} denied`,
                 stats.added + stats.removed > 0 && `+${stats.added} −${stats.removed}`,
               )}
             </Text>,
+            <Box gap={2}>
+              {[['all', 'All'], ['main', 'Main'], ...(agent === undefined ? [] : [[agent.id, agent.type]])].map(([id, name]) => (
+                <Button key={`scope-${id}`} plain onPress={() => setScope($, id!)}>
+                  <Text bold={id === scope} underline={id === scope} color={id === scope ? 'claude' : undefined} dimColor={id !== scope}>{name}</Text>
+                </Button>
+              ))}
+              <Button key="agents" plain onPress={() => pick($, 'Agents')}>
+                <Text color={count('running') > 0 ? 'success' : undefined} dimColor={count('running') === 0}>{agent === undefined ? tallied || 'no agents' : plural(agents.length, 'agent')}</Text>
+              </Button>
+            </Box>,
           ],
         )}
 
-        {claude + tools + you > 0 && section(
-          'Time',
+        {thinking + tools > 0 && section(
+          scope === 'all' && agents.length > 0 ? 'Time, all agents' : 'Time',
           spans.flatMap((span, i) => [{ text: i > 0 ? ' · ' : '' }, { text: `${span.name} ${duration(span.ms)}`, color: span.color }]),
           [
             <Text>{spans.map((span, i) => <Text color={span.color}>{'█'.repeat(widths[i]!)}</Text>)}</Text>,
@@ -308,7 +368,7 @@ export const register: Register = on => {
         <Box flexDirection="column" mono>{glances.map(glance)}</Box>
 
         <Box flexDirection="column">
-          <Box gap={2}>
+          <Box gap={columns < 50 ? 1 : 2}>
             {TABS.map(name => (
               <Button key={`tab-${name}`} plain onPress={() => pick($, name)}>
                 <Text bold={name === current} underline={name === current} color={name === current ? 'claude' : undefined} dimColor={name !== current}>{name}</Text>

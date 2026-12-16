@@ -2,8 +2,8 @@ export type Count = { name: string; count: number }
 export type FileCount = { path: string; reads: number; writes: number }
 export type ToolCount = Count & { failed: number }
 export type SlowCall = { name: string; what: string; ms: number }
-/** Milliseconds by who the session was waiting on; long absences are left out. */
-export type Time = { claude: number; tools: number; you: number }
+/** Milliseconds the model and its tools were busy; waits for a person or an agent are left out. */
+export type Time = { thinking: number; tools: number }
 export type Task = { name: string; what: string; at: number }
 export type Risk = { name: string; command: string }
 export type TestRun = { what: string; isFailed: boolean; editsSince: number }
@@ -43,6 +43,23 @@ export type Stats = {
   files: FileCount[]
   /** The last few errors, as they read. */
   failures: string[]
+  /** The last thing the model said. */
+  said: string
+}
+
+/** A subagent, as a row that opens to its own counts. */
+export type Agent = {
+  id: string
+  type: string
+  what: string
+  status: 'running' | 'done' | 'failed'
+  /** When it began, and when its log last grew. */
+  began: number
+  at: number
+  ms: number
+  calls: number
+  failed: number
+  tokens: number
 }
 
 export type Problem = { title: string; detail: string; status: 'fixed' | 'open' }
@@ -55,24 +72,30 @@ export type Digest = {
   hosts: { host: string; note: string }[]
 }
 
-export type Tab = 'URLs' | 'Files' | 'Commands' | 'Hosts' | 'Problems'
+export type Tab = 'Problems' | 'URLs' | 'Hosts' | 'Files' | 'Commands' | 'Agents'
 
 /** The engine's own figures, as of the last look. */
 export type Figures = { ms: number; usd?: number; percent?: number; at: number; git: Git | null; limits: Limit[]; cache?: Cache }
 export type Limit = { kind: string; percent: number; resetsAt?: number }
 export type Cache = { expiresAt: number; tokens?: number }
-/** `dirty` holds the first few of `count` changed files. */
-export type Git = { branch: string; count: number; dirty: string[] }
+export type Commit = { hash: string; at: number; subject: string }
+/** `dirty` holds the first few of `count` changed files; `commits` the latest, newest first. */
+export type Git = { branch: string; count: number; dirty: string[]; commits: Commit[] }
 
 export type View = {
+  /** Whose counts `stats` holds: everyone's, the main agent's, or those of the agent with this id. */
+  scope: 'all' | 'main' | (string & {})
+  agents: Agent[]
   figures: Figures | null
   stats: Stats | null
   digest: Digest | null
   phase: 'idle' | 'reading' | 'failed'
+  /** Which model writes the digest. */
+  model: string
 }
 
 declare module 'claude-code' {
   interface PluginState {
-    'session-lens': { view: Shaped<View>; expanded: string; tab: Tab }
+    'session-lens': { view: Shaped<View>; expanded: string; tab: Tab; every: boolean }
   }
 }

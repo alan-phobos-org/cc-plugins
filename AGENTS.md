@@ -10,4 +10,6 @@ Learned the hard way:
 - A `ui.key` hook has 50 ms to answer; start slow work without awaiting it.
 - Bump the atom's `shape` when the stored view changes.
 - Session logs repeat a reply's usage on each of its rows, and end an absence with `isMeta` rows.
+- Where a terminal does not announce hyperlinks, a `Link` draws its whole address after the label: hold it to one row.
+- A subagent's log ends on a `SubagentHandback` result, not on a reply.
 - Never commit `.claude-plugin/types/`, real session logs, or real hosts and paths in tests.

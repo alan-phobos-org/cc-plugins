@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { parseDigest } from './digest'
 import { mainCommand, readShell } from './shell'
-import { addRow, newTally, statsOf } from './tally'
+import { addRow, newTally, statsOf, workOf } from './tally'
 
 test('commands: pipes, heredocs, quotes, env and loops', () => {
   const use = readShell(
@@ -76,7 +76,7 @@ test('rows: skills, error kinds, slow calls and edited lines', () => {
   expect([stats.added, stats.removed]).toEqual([2, 1])
 })
 
-test('time goes to whoever was busy, and long absences to nobody', () => {
+test('time goes to the model or its tools, and waits for a person or an agent to neither', () => {
   const tally = newTally()
   const at = (minute: number) => `2026-01-01T00:${String(minute).padStart(2, '0')}:00Z`
   const say = (type: string, minute: number, content: string | { type: string; id?: string; name?: string; tool_use_id?: string }[]) =>
@@ -88,8 +88,10 @@ test('time goes to whoever was busy, and long absences to nobody', () => {
   say('user', 10, 'more')
   say('assistant', 11, 'ok')
   addRow(tally, { type: 'user', isMeta: true, timestamp: at(50), message: { content: 'a notification' } })
-  say('assistant', 51, 'noted')
-  expect(tally.time).toEqual({ claude: 5 * 60_000, tools: 3 * 60_000, you: 4 * 60_000 })
+  say('assistant', 51, [{ type: 'tool_use', id: '2', name: 'Agent' }, { type: 'tool_use', id: '3', name: 'AskUserQuestion' }])
+  say('user', 55, [{ type: 'tool_result', tool_use_id: '2' }])
+  say('user', 58, [{ type: 'tool_result', tool_use_id: '3' }])
+  expect(tally.time).toEqual({ thinking: 5 * 60_000, tools: 3 * 60_000 })
 })
 
 test('background work runs until its notification', () => {
@@ -171,18 +173,52 @@ test("a script's permission error is a failure, not a denial", () => {
   expect([tally.failed, tally.denied, [...tally.errors.keys()]]).toEqual([1, 1, ['permission denied']])
 })
 
-test('time after Esc or a local command is nobody working', () => {
+test('time after Esc or a local command is nobody\'s', () => {
   for (const text of ['[Request interrupted by user]', '<command-name>/model</command-name>']) {
     const tally = newTally()
     const say = (minute: string, content: string) => addRow(tally, { type: 'user', timestamp: `2026-01-01T00:${minute}:00Z`, message: { content } })
     say('00', 'go')
     say('01', text)
     say('31', 'go on')
-    expect(tally.time).toEqual({ claude: 60_000, tools: 0, you: 0 })
+    expect(tally.time).toEqual({ thinking: 60_000, tools: 0 })
   }
 })
 
 test('a digest survives fences and rejects junk', () => {
   expect(parseDigest('```json\n{"summary":"s","problems":[],"hosts":[]}\n```')?.summary).toBe('s')
   expect(parseDigest('sorry')).toBe(null)
+})
+
+test('an agent that reports by tool says so in plain text', () => {
+  const tally = newTally()
+  const content = [{ type: 'text', text: 'Looking.' }, { type: 'tool_use', id: '1', name: 'SubagentHandback', input: { message: '## Result\n**Found** it.' } }]
+  addRow(tally, { type: 'assistant', message: { content } })
+  expect(statsOf(tally).said).toBe('Result Found it.')
+})
+
+test('thinking fills the context, once a reply, on models that keep it', () => {
+  const tally = newTally()
+  const say = (id: string, model: string, thinking_tokens: number) => addRow(tally, {
+    type: 'assistant', message: { id, model, usage: { output_tokens: 900, output_tokens_details: { thinking_tokens } }, content: [] },
+  })
+  say('a', 'claude-opus-5-5', 300)
+  say('a', 'claude-opus-5-5', 500)
+  say('b', 'claude-haiku-4-5', 700)
+  expect(statsOf(tally).hogs).toEqual([{ name: 'thinking', count: 500 }])
+})
+
+test('an agent resumed hours after reporting was not thinking meanwhile, and <tagged> prompts still count', () => {
+  const tally = newTally()
+  const row = (type: string, time: string, message: object) => addRow(tally, { type, timestamp: `2026-01-01T${time}:00Z`, message })
+  row('user', '00:00', { content: '<task>look</task>' })
+  row('assistant', '00:01', { id: 'a', usage: { output_tokens: 500 }, content: [{ type: 'tool_use', id: '1', name: 'SubagentHandback', input: { message: 'Done' } }] })
+  row('user', '00:01', { content: [{ type: 'tool_result', tool_use_id: '1' }] })
+  row('user', '03:00', { content: 'and again' })
+  expect(tally.time).toEqual({ thinking: 60_000, tools: 0 })
+  expect(workOf(tally)).toEqual({ calls: 1, failed: 0, ms: 60_000, tokens: 500 })
+})
+
+test('a URL continued on the next line stays whole, and escapes in quotes part two', () => {
+  expect(readShell('curl https://a.io/first/part\\\n/second?x=1 \\\n  -o x', '/').urls).toEqual(['https://a.io/first/part/second?x=1'])
+  expect(readShell('printf "x"; python3 -c "see https://a.io/one\\nhttps://b.io/two\\n"', '/').urls).toEqual(['https://a.io/one', 'https://b.io/two'])
 })
