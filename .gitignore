@@ -1,0 +1,4 @@
+.DS_Store
+# Written by Claude Code when it loads a mod; names the connected MCP tools.
+.claude-plugin/types/
+tsconfig.json

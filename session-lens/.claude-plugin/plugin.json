@@ -1,0 +1,7 @@
+{
+  "name": "session-lens",
+  "version": "0.6.0",
+  "description": "Ctrl+P toggles a side pane summarising the session: hosts, commands, files and problems.",
+  "author": { "name": "alan-phobos-org" },
+  "types": "./types/index.d.ts"
+}

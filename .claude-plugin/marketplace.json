@@ -1,0 +1,13 @@
+{
+  "name": "cc-plugins",
+  "description": "Side panes and other mods for coding sessions",
+  "owner": {
+    "name": "alan-phobos-org"
+  },
+  "plugins": [
+    {
+      "name": "session-lens",
+      "source": "./session-lens"
+    }
+  ]
+}
