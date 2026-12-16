@@ -278,11 +278,13 @@ const addFailure = (tally: Tally, block: Block) => {
   tally.failures = [...tally.failures, text.slice(0, 160)].slice(-5)
 }
 
+const addSlow = (tally: Tally, call: SlowCall) => {
+  if (call.ms >= 10_000) tally.slow = [...tally.slow, call].sort((a, b) => b.ms - a.ms).slice(0, 3)
+}
+
 const addTiming = (tally: Tally, block: Block, at: number) => {
   const call = tally.calls.get(block.tool_use_id ?? '')
-  if (call === undefined || UNTIMED.has(call.name)) return
-  const ms = at - call.at
-  if (ms >= 10_000) tally.slow = [...tally.slow, { name: call.main, what: call.what, ms }].sort((a, b) => b.ms - a.ms).slice(0, 3)
+  if (call !== undefined && !UNTIMED.has(call.name)) addSlow(tally, { name: call.main, what: call.what, ms: at - call.at })
 }
 
 /** Rows of the person's that Claude does not answer: local commands, and Esc. */
@@ -307,14 +309,22 @@ const addTime = (tally: Tally, row: Row, blocks: Block[], at: number) => {
 }
 
 /** Background commands: begun by a call's result, ended by a notification. */
-const addTasks = (tally: Tally, row: Row, blocks: Block[], at: number) => {
+const addTasks = (tally: Tally, row: Row, blocks: Block[]) => {
   const { backgroundTaskId: id } = (row.toolUseResult ?? {}) as Record<string, unknown>
   const call = tally.calls.get(blocks.find(block => block.type === 'tool_result')?.tool_use_id ?? '')
-  if (typeof id === 'string' && call !== undefined) tally.running.set(id, { name: call.main, what: call.what, at })
+  if (typeof id === 'string' && call !== undefined) tally.running.set(id, { name: call.main, what: call.what, at: call.at })
 }
 const endTasks = (tally: Tally, row: Row) => {
   if (tally.running.size === 0 || row.toolUseResult !== undefined) return
-  for (const [, id] of JSON.stringify(row).matchAll(/<task-id>([\w-]+)<\/task-id>/g)) tally.running.delete(id!)
+  const text = JSON.stringify(row)
+  for (const [, id = ''] of text.matchAll(/<task-id>([\w-]+)<\/task-id>/g)) {
+    const task = tally.running.get(id)
+    // One that was stopped, such as a server, ran as long as it was let.
+    if (task !== undefined && /<status>(completed|failed)</.test(text)) {
+      addSlow(tally, { name: task.name, what: task.what, ms: Date.parse(row.timestamp ?? '') - task.at })
+    }
+    tally.running.delete(id)
+  }
 }
 
 type Edited = { type?: string; content?: string; structuredPatch?: { lines?: string[] }[] }
@@ -347,11 +357,11 @@ export const addRow = (tally: Tally, row: Row, isMain = true) => {
     addTokens(tally, row)
   }
   addFound(tally, row.toolUseResult)
-  addTasks(tally, row, blocks, at)
+  addTasks(tally, row, blocks)
   for (const block of blocks) {
     if (block.type === 'tool_use') addCall(tally, block, row.cwd ?? '', at, isMain)
     else if (block.type === 'tool_result') {
-      addTiming(tally, block, at)
+      if ((row.toolUseResult as { backgroundTaskId?: string } | undefined)?.backgroundTaskId === undefined) addTiming(tally, block, at)
       const call = tally.calls.get(block.tool_use_id ?? '')
       if (isMain && call !== undefined) weigh(tally, call.subject, sizeOf(block.content))
       if (block.is_error) addFailure(tally, block)

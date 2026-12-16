@@ -35,6 +35,8 @@ let runningBefore = 0
 let offsets = new Map<string, number>()
 let scanning: Promise<void> | undefined
 let isDigesting = false
+/** Whether a turn ended while a digest was being written, so that one more is due. */
+let isBehind = false
 
 /** When this process began: background work older than that died with an earlier one. */
 async function processStart($: EngineInterface, now: number) {
@@ -178,6 +180,7 @@ export function refresh($: EngineInterface): Promise<void> {
 /** Has Haiku fold the unread part of the log into the digest. */
 export async function digest($: EngineInterface) {
   await refresh($)
+  isBehind = isDigesting
   if (isDigesting || tally.unread.length === 0) return
   isDigesting = true
   const from = tally
@@ -201,4 +204,15 @@ export async function digest($: EngineInterface) {
       await update($, view, (now): View => ({ ...now, digest: next ?? now.digest, phase: next === null ? 'failed' : 'idle' }))
     }
   }
+  if (isBehind) await digest($)
+}
+
+/** Opens a file for the person: pictures and PDFs in their viewer, all else as text, so that a script is never run. */
+export async function openFile($: EngineInterface, path: string) {
+  const { stdout } = await $.process.run(['uname'])
+  const isViewed = /\.(png|jpe?g|gif|webp|heic|pdf)$/i.test(path)
+  const opener = stdout.trim() !== 'Darwin' ? ['xdg-open'] : isViewed ? ['open'] : ['open', '-t']
+  const full = path.replace(/^~(?=\/)/, (await $.env.get('HOME')) ?? '~')
+  const isOpened = await $.process.run([...opener, full]).then(done => done.exitCode === 0, () => false)
+  if (!isOpened) $.ui.toast(`Could not open ${path}`)
 }

@@ -24,13 +24,15 @@ export const paceOf = ({ kind, percent, resetsAt }: Limit, now: number) => {
   return { name, percent, left, full: left !== undefined && full < left ? full : undefined }
 }
 
-/** An address without its scheme, its middle cut to fit. */
-export const shortUrl = (url: string, room: number) => {
-  const text = url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')
+const middleCut = (text: string, room: number) => {
   if (text.length <= room) return text
   const tail = Math.floor(room / 2)
   return `${text.slice(0, room - tail - 1)}…${text.slice(-tail)}`
 }
+
+/** An address without its scheme, its middle cut to fit. */
+export const shortUrl = (url: string, room: number) =>
+  middleCut(url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, ''), room)
 
 /** A path as its name, and as many of the nearest folders as `room` cells hold. */
 export const splitPath = (path: string, root: string, room: number) => {
@@ -43,7 +45,9 @@ export const splitPath = (path: string, root: string, room: number) => {
     parts.shift()
     folder = `…/${parts.join('/')}`
   }
-  return { name, folder }
+  // One row whatever the length: the folder goes first, then the middle of the name.
+  if (folder.length > left) folder = ''
+  return { name: middleCut(name, room), folder }
 }
 
 /** `mcp__server__tool` as its tool, and the server as a note. */

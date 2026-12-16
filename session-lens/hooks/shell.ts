@@ -233,6 +233,6 @@ export const readShell = (script: string, cwd: string): ShellUse => {
       use[args.some(arg => /^-i/.test(arg)) ? 'writes' : 'reads'].push(paths.at(-1)!)
     }
   }
-  const isKnown = (path: string) => !path.includes('$')
+  const isKnown = (path: string) => !/[$*?[]/.test(path)
   return { ...use, reads: use.reads.filter(isKnown), writes: use.writes.filter(isKnown) }
 }

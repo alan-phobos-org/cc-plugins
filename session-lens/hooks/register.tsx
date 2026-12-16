@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Agent, Tab } from '../types'
-import { digest, readView, refresh, setScope } from './feed'
+import { digest, openFile, readView, refresh, setScope } from './feed'
 import { bar, duration, facts, paceOf, plural, shares, shortUrl, splitPath, splitTool, times, tokens } from './format'
 
 const PANE = 'session-lens'
@@ -107,7 +107,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column">
           <Box gap={1} justifyContent="space-between">
-            <Text bold color="claude">{title}</Text>
+            <Text bold color="claude" wrap="truncate">{title}</Text>
             {rule > 0 && <Text color="subtle">{'─'.repeat(rule)}</Text>}
             <Text>{parts.map(part => <Text color={part.color} dimColor={part.color === undefined}>{part.text}</Text>)}</Text>
           </Box>
@@ -288,7 +288,17 @@ export const register: Register = on => {
         aside: 'read edit',
         list: () => stats.files.map(file => {
           const { name, folder } = splitPath(file.path, root, columns - 10)
-          return row(name, folder, [cell(String(file.reads || '·'), 4), cell(String(file.writes || '·'), 4)])
+          return (
+            <Box gap={1}>
+              <Box flexGrow={1} flexShrink={1} minWidth={0} height={1} overflow="hidden">
+                <Button key={`file-${file.path}`} plain onPress={() => openFile($, file.path)}>
+                  <Text wrap="truncate">{name}<Text dimColor>  {folder}</Text></Text>
+                </Button>
+              </Box>
+              {cell(String(file.reads || '·'), 4)}
+              {cell(String(file.writes || '·'), 4)}
+            </Box>
+          )
         }),
       },
       Commands: { aside: 'runs', list: () => ranked(stats.commands) },
@@ -344,7 +354,7 @@ export const register: Register = on => {
               )}
             </Text>,
             <Box gap={2}>
-              {[['all', 'All'], ['main', 'Main'], ...(agent === undefined ? [] : [[agent.id, agent.type]])].map(([id, name]) => (
+              {[['all', 'All'], ['main', 'Main'], ...(agent === undefined ? [] : [[agent.id, agent.type.slice(0, 20)]])].map(([id, name]) => (
                 <Button key={`scope-${id}`} plain onPress={() => setScope($, id!)}>
                   <Text bold={id === scope} underline={id === scope} color={id === scope ? 'claude' : undefined} dimColor={id !== scope}>{name}</Text>
                 </Button>
@@ -361,7 +371,9 @@ export const register: Register = on => {
           spans.flatMap((span, i) => [{ text: i > 0 ? ' · ' : '' }, { text: `${span.name} ${duration(span.ms)}`, color: span.color }]),
           [
             <Text>{spans.map((span, i) => <Text color={span.color}>{'█'.repeat(widths[i]!)}</Text>)}</Text>,
-            ...stats.slow.map(one => row(splitTool(one.name).name, one.what, [cell(duration(one.ms), 7)])),
+            <Box flexDirection="column" paddingTop={1}>
+              {stats.slow.map(one => row(splitTool(one.name).name, one.what, [cell(duration(one.ms), 7)]))}
+            </Box>,
           ],
         )}
 

@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { parseDigest } from './digest'
+import { splitPath } from './format'
 import { mainCommand, readShell } from './shell'
 import { addRow, newTally, statsOf, workOf } from './tally'
 
@@ -221,4 +222,25 @@ test('an agent resumed hours after reporting was not thinking meanwhile, and <ta
 test('a URL continued on the next line stays whole, and escapes in quotes part two', () => {
   expect(readShell('curl https://a.io/first/part\\\n/second?x=1 \\\n  -o x', '/').urls).toEqual(['https://a.io/first/part/second?x=1'])
   expect(readShell('printf "x"; python3 -c "see https://a.io/one\\nhttps://b.io/two\\n"', '/').urls).toEqual(['https://a.io/one', 'https://b.io/two'])
+})
+
+test('a call moved to the background is timed to its end, and one that was stopped is not timed', () => {
+  const tally = newTally()
+  const row = (type: string, time: string, rest: object) => addRow(tally, { type, timestamp: `2026-01-01T00:${time}Z`, ...rest })
+  for (const [id, command] of [['1', 'make all'], ['2', 'npm run dev']]) {
+    row('assistant', '00:00', { message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } })
+    row('user', '00:15', { toolUseResult: { backgroundTaskId: `b${id}` }, message: { content: [{ type: 'tool_result', tool_use_id: id }] } })
+  }
+  expect(tally.slow).toEqual([])
+  row('queue-operation', '03:00', { content: '<task-id>b1</task-id><status>completed</status>' })
+  row('queue-operation', '09:00', { content: '<task-id>b2</task-id><status>killed</status>' })
+  expect(statsOf(tally).slow).toEqual([{ name: 'make', what: 'all', ms: 180_000 }])
+  expect(statsOf(tally).running).toEqual([])
+})
+
+test('a path takes one row, and one with a wildcard is no file', () => {
+  const long = splitPath(`/w/some/folder/${'x'.repeat(80)}.ts`, '/w', 40)
+  expect([long.name.length, long.folder]).toEqual([40, ''])
+  expect(splitPath('/w/src/deep/a.ts', '/w', 40)).toEqual({ name: 'a.ts', folder: 'src/deep' })
+  expect(readShell('D=/x/*/y; cat $D/a.md /x/b.md', '/').reads).toEqual(['/x/b.md'])
 })

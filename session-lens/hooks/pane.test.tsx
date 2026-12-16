@@ -126,3 +126,29 @@ test('copying a URL copies all of it', async ($, on) => {
   expect(copied).toBe(url)
   await ui.unmount()
 })
+
+test('a file opens as text, so a script is not run, and a failure says so', async ($, on) => {
+  const ran: string[][] = []
+  let toast = ''
+  const files = ['/w/run.command', '/w/shot.png'].map(path => ({ path, reads: 1, writes: 0 }))
+  mock.store(on)
+  on('state.get', (_, e) => ({
+    value: { value: e.key === 'view' ? { shape: 'view-8', value: { ...VIEW, stats: { ...VIEW.stats, files } } } : e.key === 'tab' ? 'Files' : e.key === 'every' ? false : '', version: 1 },
+  }))
+  on('session.root', () => ({ value: '/w' }))
+  on('env.get', () => ({ value: '/home/me' }))
+  on('process.run', (_, e) => {
+    ran.push([...e.argv])
+    const exitCode = e.argv.includes('/w/shot.png') ? 1 : 0
+    return { value: { exitCode, stdout: 'Darwin\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('ui.toast', (_, e) => {
+    toast = String(e.text)
+    return { value: undefined }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  for (const { path } of files) await ui.press({ key: `file-${path}` })
+  expect(ran.filter(argv => argv[0] === 'open')).toEqual([['open', '-t', '/w/run.command'], ['open', '/w/shot.png']])
+  expect(toast).toBe('Could not open /w/shot.png')
+  await ui.unmount()
+})
