@@ -3,6 +3,9 @@
 Each folder is a Claude Code mod. Before committing, run `claude plugin validate <folder>` and `claude plugin test <folder>`,
 then look at it: `claude --plugin-dir <folder>`.
 
+To release, bump the `version` of each plugin that changed, then tag `main`: `git tag v1.2.3 && git push origin v1.2.3`. CI
+tests the plugins and attaches one zip holding them all to a GitHub release. `.gitattributes` lists what the zip leaves out.
+
 Learned the hard way:
 
 - The engine follows `$` across files only into `function` declarations, and `read`/`update` only take an atom declared

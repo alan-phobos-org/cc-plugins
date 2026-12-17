@@ -1,0 +1,7 @@
+# Left out of the release zip, which CI builds with git archive.
+.gitattributes export-ignore
+.gitignore export-ignore
+.github export-ignore
+AGENTS.md export-ignore
+*.test.ts export-ignore
+*.test.tsx export-ignore
